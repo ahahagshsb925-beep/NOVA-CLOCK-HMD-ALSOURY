@@ -127,22 +127,22 @@ def panel_keyboard(user_id: int) -> InlineKeyboardMarkup:
     enabled = bool(row and row["enabled"])
     return InlineKeyboardMarkup(inline_keyboard=[
         [
-            InlineKeyboardButton(text="🟢 تشغيل الساعة", callback_data="clock:on"),
-            InlineKeyboardButton(text="🔴 إيقاف الساعة", callback_data="clock:off"),
+            InlineKeyboardButton(text="🟢 تشغيل الساعة", callback_data="clock:on", style="success"),
+            InlineKeyboardButton(text="🔴 إيقاف الساعة", callback_data="clock:off", style="danger"),
         ],
         [
-            InlineKeyboardButton(text="🇸🇾 توقيت سوريا", callback_data="zone:Asia/Damascus"),
-            InlineKeyboardButton(text="🇩🇪 توقيت ألمانيا", callback_data="zone:Europe/Berlin"),
+            InlineKeyboardButton(text="🇸🇾 توقيت سوريا", callback_data="zone:Asia/Damascus", style="primary"),
+            InlineKeyboardButton(text="🇩🇪 توقيت ألمانيا", callback_data="zone:Europe/Berlin", style="primary"),
         ],
-        [InlineKeyboardButton(text="✨ زخرفة الساعة", callback_data="style:menu")],
-        [InlineKeyboardButton(text="🔄 تحديث اللوحة", callback_data="panel:refresh")],
+        [InlineKeyboardButton(text="✨ زخرفة الساعة", callback_data="style:menu", style="primary")],
+        [InlineKeyboardButton(text="🔄 تحديث اللوحة", callback_data="panel:refresh", style="primary")],
     ])
 
 def style_keyboard():
     rows = []
     for key, label in STYLE_LABELS.items():
-        rows.append([InlineKeyboardButton(text=f"✨ {label}", callback_data=f"style:{key}")])
-    rows.append([InlineKeyboardButton(text="⬅️ رجوع", callback_data="panel:back")])
+        rows.append([InlineKeyboardButton(text=f"✨ {label}", callback_data=f"style:{key}", style="primary")])
+    rows.append([InlineKeyboardButton(text="⬅️ رجوع", callback_data="panel:back", style="primary")])
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 bot = Bot(TOKEN, default=DefaultBotProperties(parse_mode=ParseMode.HTML))
