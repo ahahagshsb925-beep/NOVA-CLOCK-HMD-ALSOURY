@@ -177,7 +177,7 @@ async def on_business_connection(connection: BusinessConnection):
         db.commit()
         return
     rights = connection.rights
-    if not rights or not getattr(rights, "can_change_name", False):
+    if not rights or not getattr(rights, "can_edit_name", False):
         logging.warning("Business connection %s has no can_change_name permission", connection.id)
         return
     save_connection(connection)
