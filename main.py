@@ -16,32 +16,22 @@ from aiogram.enums import ParseMode
 
 logging.basicConfig(level=logging.INFO)
 TOKEN = os.getenv("BOT_TOKEN", "").strip()
-OWNER_ID = int(os.getenv("OWNER_ID", "0"))
 DB_PATH = os.getenv("DATABASE_PATH", "nova_clock.db")
-
-if not TOKEN or not OWNER_ID:
-    raise RuntimeError("يرجى ضبط BOT_TOKEN و OWNER_ID في متغيرات Railway")
+if not TOKEN:
+    raise RuntimeError("يرجى إضافة BOT_TOKEN ضمن متغيرات Railway")
 
 os.makedirs(os.path.dirname(DB_PATH) or ".", exist_ok=True)
 db = sqlite3.connect(DB_PATH, check_same_thread=False)
 db.row_factory = sqlite3.Row
 db.execute("""
-CREATE TABLE IF NOT EXISTS settings (
-    id INTEGER PRIMARY KEY CHECK (id = 1),
-    enabled INTEGER NOT NULL DEFAULT 0,
+CREATE TABLE IF NOT EXISTS users (
+    user_id INTEGER PRIMARY KEY,
+    connection_id TEXT UNIQUE,
+    first_name TEXT NOT NULL DEFAULT '',
+    original_last_name TEXT NOT NULL DEFAULT '',
     timezone TEXT NOT NULL DEFAULT 'Europe/Berlin',
-    style TEXT NOT NULL DEFAULT 'bold'
-)
-""")
-db.execute("""
-INSERT OR IGNORE INTO settings (id, enabled, timezone, style)
-VALUES (1, 0, 'Europe/Berlin', 'bold')
-""")
-db.execute("""
-CREATE TABLE IF NOT EXISTS business_connections (
-    connection_id TEXT PRIMARY KEY,
-    first_name TEXT NOT NULL,
-    last_name TEXT NOT NULL
+    style TEXT NOT NULL DEFAULT 'bold',
+    enabled INTEGER NOT NULL DEFAULT 0
 )
 """)
 db.commit()
@@ -59,181 +49,241 @@ DIGITS = {
     "circled": "⓪①②③④⑤⑥⑦⑧⑨",
     "fullwidth": "０１２３４５６７８９",
 }
+STYLE_LABELS = {
+    "bold": "𝟎𝟎:𝟎𝟎",
+    "plain": "00:00",
+    "double": "𝟘𝟘:𝟘𝟘",
+    "sans": "𝟬𝟬:𝟬𝟬",
+    "mono": "𝟶𝟶:𝟶𝟶",
+    "circled": "⓪⓪:⓪⓪",
+    "fullwidth": "００:００",
+}
+DECORATIONS = {
+    "bold": "{time}",
+    "plain": "{time}",
+    "double": "{time}",
+    "sans": "{time}",
+    "mono": "{time}",
+    "circled": "『{time}』",
+    "fullwidth": "✦ {time} ✦",
+}
 
-def settings():
-    return dict(db.execute("SELECT * FROM settings WHERE id=1").fetchone())
+def get_user(user_id):
+    return db.execute("SELECT * FROM users WHERE user_id=?", (user_id,)).fetchone()
 
-def update_setting(key: str, value):
-    if key not in {"enabled", "timezone", "style"}:
+def save_connection(connection: BusinessConnection):
+    user = connection.user
+    db.execute("""
+        INSERT INTO users(user_id, connection_id, first_name, original_last_name)
+        VALUES(?,?,?,?)
+        ON CONFLICT(user_id) DO UPDATE SET
+            connection_id=excluded.connection_id,
+            first_name=excluded.first_name,
+            original_last_name=excluded.original_last_name
+    """, (user.id, connection.id, user.first_name or "", user.last_name or ""))
+    db.commit()
+
+def set_setting(user_id: int, field: str, value):
+    if field not in {"enabled", "timezone", "style"}:
         raise ValueError("Invalid setting")
-    db.execute(f"UPDATE settings SET {key}=? WHERE id=1", (value,))
+    db.execute(f"UPDATE users SET {field}=? WHERE user_id=?", (value, user_id))
     db.commit()
 
 def clock_text(zone: str, style: str) -> str:
     raw = datetime.now(ZoneInfo(zone)).strftime("%H:%M")
-    return raw.translate(str.maketrans("0123456789", DIGITS.get(style, DIGITS["bold"])))
+    digits = DIGITS.get(style, DIGITS["bold"])
+    return raw.translate(str.maketrans("0123456789", digits))
 
-def panel_text() -> str:
-    s = settings()
-    zone = s["timezone"]
-    now = clock_text(zone, s["style"])
-    state = "🟢 تعمل" if s["enabled"] else "🔴 متوقفة"
+def panel_text(user_id: int) -> str:
+    row = get_user(user_id)
+    if not row or not row["connection_id"]:
+        return (
+            "🕒 <b>NOVA CLOCK</b>\n"
+            "━━━━━━━━━━━━━━━━━━\n"
+            "أهلاً بك! البوت متاح للجميع مجاناً.\n\n"
+            "1️⃣ افتح إعدادات تيليجرام Business في حسابك.\n"
+            "2️⃣ اربط البوت بحسابك وامنحه صلاحية تغيير الاسم.\n"
+            "3️⃣ ارجع واضغط /start.\n"
+            "━━━━━━━━━━━━━━━━━━\n"
+            "كل مستخدم لديه إعداداته الخاصة."
+        )
+    state = "🟢 تعمل" if row["enabled"] else "🔴 متوقفة"
+    zone = TIMEZONES.get(row["timezone"], "🇩🇪 ألمانيا")
+    style = STYLE_LABELS.get(row["style"], STYLE_LABELS["bold"])
+    current = clock_text(row["timezone"], row["style"])
     return (
-        "⏰ <b>NOVA CLOCK</b>\n"
+        "🕒 <b>NOVA CLOCK</b>\n"
         "━━━━━━━━━━━━━━━━━━\n"
-        f"الحالة: <b>{state}</b>\n"
-        f"التوقيت المختار: <b>{TIMEZONES[zone]}</b>\n"
-        f"الساعة الآن: <b>{now}</b>\n"
-        f"شكل الأرقام: <b>{s['style']}</b>\n"
+        f"⚙️ الحالة: <b>{state}</b>\n"
+        f"🌍 التوقيت: <b>{zone}</b>\n"
+        f"✨ الزخرفة: <b>{style}</b>\n"
+        f"🕰 الوقت الآن: <b>{current}</b>\n"
         "━━━━━━━━━━━━━━━━━━\n"
-        "اختر التوقيت أو تحكّم بساعة الاسم من الأزرار."
+        "إعداداتك خاصة فيك:"
     )
 
-def panel_keyboard() -> InlineKeyboardMarkup:
-    s = settings()
+def panel_keyboard(user_id: int) -> InlineKeyboardMarkup:
+    row = get_user(user_id)
+    enabled = bool(row and row["enabled"])
     return InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(
-            text=("🟢 إيقاف الساعة" if s["enabled"] else "▶️ تشغيل الساعة"),
-            callback_data="clock:toggle",
-        )],
         [
-            InlineKeyboardButton(
-                text=("✅ " if s["timezone"] == "Europe/Berlin" else "") + "🇩🇪 ألمانيا",
-                callback_data="clock:zone:Europe/Berlin",
-            ),
-            InlineKeyboardButton(
-                text=("✅ " if s["timezone"] == "Asia/Damascus" else "") + "🇸🇾 سوريا",
-                callback_data="clock:zone:Asia/Damascus",
-            ),
+            InlineKeyboardButton(text="🟢 تشغيل الساعة", callback_data="clock:on"),
+            InlineKeyboardButton(text="🔴 إيقاف الساعة", callback_data="clock:off"),
         ],
         [
-            InlineKeyboardButton(text="𝟎𝟎:𝟎𝟎", callback_data="clock:style:bold"),
-            InlineKeyboardButton(text="00:00", callback_data="clock:style:plain"),
-            InlineKeyboardButton(text="𝟘𝟘:𝟘𝟘", callback_data="clock:style:double"),
+            InlineKeyboardButton(text="🇸🇾 توقيت سوريا", callback_data="zone:Asia/Damascus"),
+            InlineKeyboardButton(text="🇩🇪 توقيت ألمانيا", callback_data="zone:Europe/Berlin"),
         ],
-        [
-            InlineKeyboardButton(text="𝟬𝟬:𝟬𝟬", callback_data="clock:style:sans"),
-            InlineKeyboardButton(text="𝟶𝟶:𝟶𝟶", callback_data="clock:style:mono"),
-            InlineKeyboardButton(text="⓪⓪:⓪⓪", callback_data="clock:style:circled"),
-        ],
-        [InlineKeyboardButton(text="００:００", callback_data="clock:style:fullwidth")],
-        [InlineKeyboardButton(text="🔄 تحديث", callback_data="clock:refresh")],
+        [InlineKeyboardButton(text="✨ زخرفة الساعة", callback_data="style:menu")],
+        [InlineKeyboardButton(text="🔄 تحديث اللوحة", callback_data="panel:refresh")],
     ])
+
+def style_keyboard():
+    rows = []
+    for key, label in STYLE_LABELS.items():
+        rows.append([InlineKeyboardButton(text=f"✨ {label}", callback_data=f"style:{key}")])
+    rows.append([InlineKeyboardButton(text="⬅️ رجوع", callback_data="panel:back")])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
 
 bot = Bot(TOKEN, default=DefaultBotProperties(parse_mode=ParseMode.HTML))
 dp = Dispatcher()
 
-async def edit_panel(callback: CallbackQuery, notice: str = ""):
-    if callback.from_user.id != OWNER_ID:
-        await callback.answer("⛔ هذا الزر لصاحب البوت فقط", show_alert=True)
+async def edit_panel(call: CallbackQuery, notice: str = ""):
+    row = get_user(call.from_user.id)
+    if not row or not row["connection_id"]:
+        await call.answer("اربط حساب Business أولاً.", show_alert=True)
         return
-    await callback.answer(notice)
-    if callback.message:
-        # تعديل نفس رسالة اللوحة، دون إرسال رسالة جديدة.
-        await callback.message.edit_text(panel_text(), reply_markup=panel_keyboard())
+    await call.answer(notice)
+    if call.message:
+        await call.message.edit_text(
+            panel_text(call.from_user.id),
+            reply_markup=panel_keyboard(call.from_user.id),
+        )
 
 @dp.message(CommandStart())
 async def start(message: Message):
-    if message.from_user and message.from_user.id != OWNER_ID:
-        await message.answer("⛔ هذا البوت خاص بصاحبه.")
-        return
-    await message.answer(panel_text(), reply_markup=panel_keyboard())
-
-@dp.callback_query(F.data == "clock:toggle")
-async def toggle_clock(callback: CallbackQuery):
-    if callback.from_user.id != OWNER_ID:
-        await callback.answer("⛔ هذا الزر لصاحب البوت فقط", show_alert=True)
-        return
-    current = settings()["enabled"]
-    update_setting("enabled", 0 if current else 1)
-    await edit_panel(callback, "تم تحديث حالة الساعة ✅")
-
-@dp.callback_query(F.data.startswith("clock:zone:"))
-async def choose_timezone(callback: CallbackQuery):
-    if callback.from_user.id != OWNER_ID:
-        await callback.answer("⛔ هذا الزر لصاحب البوت فقط", show_alert=True)
-        return
-    zone = callback.data.rsplit(":", 1)[1]
-    if zone not in TIMEZONES:
-        await callback.answer("توقيت غير معروف", show_alert=True)
-        return
-    update_setting("timezone", zone)
-    await edit_panel(callback, "تم تغيير التوقيت ✅")
-
-@dp.callback_query(F.data.startswith("clock:style:"))
-async def choose_style(callback: CallbackQuery):
-    if callback.from_user.id != OWNER_ID:
-        await callback.answer("⛔ هذا الزر لصاحب البوت فقط", show_alert=True)
-        return
-    style = callback.data.rsplit(":", 1)[1]
-    if style not in DIGITS:
-        await callback.answer("شكل أرقام غير معروف", show_alert=True)
-        return
-    update_setting("style", style)
-    await edit_panel(callback, "تم تغيير شكل الأرقام ✅")
-
-@dp.callback_query(F.data == "clock:refresh")
-async def refresh_panel(callback: CallbackQuery):
-    await edit_panel(callback, "تم تحديث اللوحة 🔄")
+    await message.answer(
+        panel_text(message.from_user.id),
+        reply_markup=panel_keyboard(message.from_user.id),
+    )
 
 @dp.business_connection()
 async def on_business_connection(connection: BusinessConnection):
-    if connection.user.id != OWNER_ID:
-        return
     if not connection.is_enabled:
         db.execute(
-            "DELETE FROM business_connections WHERE connection_id=?",
+            "UPDATE users SET enabled=0, connection_id=NULL WHERE connection_id=?",
             (connection.id,),
         )
         db.commit()
-        logging.info("Business connection disabled.")
         return
-
     rights = connection.rights
-    can_change_name = bool(getattr(rights, "can_change_name", False))
-    if not can_change_name:
-        logging.warning("The connected bot needs the can_change_name Business permission.")
+    if not rights or not getattr(rights, "can_change_name", False):
+        logging.warning("Business connection %s has no can_change_name permission", connection.id)
         return
+    save_connection(connection)
+    logging.info("Business connection saved for Telegram user %s", connection.user.id)
 
-    existing = db.execute(
-        "SELECT connection_id FROM business_connections WHERE connection_id=?",
-        (connection.id,),
-    ).fetchone()
-    if not existing:
-        db.execute(
-            "INSERT INTO business_connections(connection_id, first_name, last_name) VALUES(?, ?, ?)",
-            (connection.id, connection.user.first_name or " ", connection.user.last_name or ""),
+@dp.callback_query(F.data == "clock:on")
+async def clock_on(call: CallbackQuery):
+    row = get_user(call.from_user.id)
+    if not row or not row["connection_id"]:
+        await call.answer("اربط حساب Business أولاً.", show_alert=True)
+        return
+    set_setting(call.from_user.id, "enabled", 1)
+    await edit_panel(call, "تم تشغيل الساعة 🟢")
+
+@dp.callback_query(F.data == "clock:off")
+async def clock_off(call: CallbackQuery):
+    row = get_user(call.from_user.id)
+    if not row or not row["connection_id"]:
+        await call.answer("اربط حساب Business أولاً.", show_alert=True)
+        return
+    set_setting(call.from_user.id, "enabled", 0)
+    try:
+        await bot.set_business_account_name(
+            business_connection_id=row["connection_id"],
+            first_name=(row["first_name"] or " ")[:64],
+            last_name=(row["original_last_name"] or "")[:64],
         )
-        db.commit()
-    logging.info("Business connection ready for name clock.")
+    except Exception:
+        logging.exception("Could not restore the original account name")
+    await edit_panel(call, "تم إيقاف الساعة 🔴")
+
+@dp.callback_query(F.data.startswith("zone:"))
+async def choose_zone(call: CallbackQuery):
+    row = get_user(call.from_user.id)
+    if not row or not row["connection_id"]:
+        await call.answer("اربط حساب Business أولاً.", show_alert=True)
+        return
+    zone = call.data.split(":", 1)[1]
+    if zone not in TIMEZONES:
+        await call.answer("توقيت غير معروف", show_alert=True)
+        return
+    set_setting(call.from_user.id, "timezone", zone)
+    await edit_panel(call, "تم تغيير التوقيت 🌍")
+
+@dp.callback_query(F.data == "style:menu")
+async def style_menu(call: CallbackQuery):
+    row = get_user(call.from_user.id)
+    if not row or not row["connection_id"]:
+        await call.answer("اربط حساب Business أولاً.", show_alert=True)
+        return
+    await call.answer()
+    if call.message:
+        await call.message.edit_text(
+            "✨ <b>اختر زخرفة الساعة</b>",
+            reply_markup=style_keyboard(),
+        )
+
+@dp.callback_query(F.data.startswith("style:"))
+async def choose_style(call: CallbackQuery):
+    row = get_user(call.from_user.id)
+    if not row or not row["connection_id"]:
+        await call.answer("اربط حساب Business أولاً.", show_alert=True)
+        return
+    style = call.data.split(":", 1)[1]
+    if style not in STYLE_LABELS:
+        await call.answer("زخرفة غير معروفة", show_alert=True)
+        return
+    set_setting(call.from_user.id, "style", style)
+    await edit_panel(call, "تم حفظ الزخرفة ✨")
+
+@dp.callback_query(F.data.in_({"panel:refresh", "panel:back"}))
+async def refresh_panel(call: CallbackQuery):
+    await edit_panel(call, "تم تحديث اللوحة 🔄")
 
 async def name_clock_worker():
-    last_minute = None
+    last_values = {}
     while True:
-        s = settings()
-        if s["enabled"]:
-            zone = s["timezone"]
-            now = datetime.now(ZoneInfo(zone))
-            minute_key = (zone, now.strftime("%Y-%m-%d %H:%M"), s["style"])
-            if minute_key != last_minute:
-                clock = clock_text(zone, s["style"])
-                rows = db.execute("SELECT * FROM business_connections").fetchall()
-                for row in rows:
-                    first_name = (row["first_name"] or " ")[:64]
-                    base_last = row["last_name"] or ""
-                    last_name = (f"{base_last} {clock}".strip() if base_last else clock)[:64]
-                    try:
-                        await bot.set_business_account_name(
-                            business_connection_id=row["connection_id"],
-                            first_name=first_name,
-                            last_name=last_name,
-                        )
-                    except Exception:
-                        logging.exception("Could not update the connected Business account name.")
-                last_minute = minute_key
-            await asyncio.sleep(max(1, 60 - now.second + 1))
-        else:
-            await asyncio.sleep(5)
+        try:
+            rows = db.execute(
+                "SELECT * FROM users WHERE enabled=1 AND connection_id IS NOT NULL"
+            ).fetchall()
+            for row in rows:
+                try:
+                    now = datetime.now(ZoneInfo(row["timezone"]))
+                    minute = now.strftime("%Y-%m-%d %H:%M")
+                    key = (row["user_id"], minute, row["timezone"], row["style"])
+                    if last_values.get(row["user_id"]) == key:
+                        continue
+                    time_value = clock_text(row["timezone"], row["style"])
+                    template = DECORATIONS.get(row["style"], "{time}")
+                    clock = template.format(time=time_value)
+                    # Preserve the original surname and add the live clock.
+                    last_name = " ".join(
+                        part for part in [row["original_last_name"], clock] if part
+                    )[:64]
+                    await bot.set_business_account_name(
+                        business_connection_id=row["connection_id"],
+                        first_name=(row["first_name"] or " ")[:64],
+                        last_name=last_name,
+                    )
+                    last_values[row["user_id"]] = key
+                except Exception:
+                    logging.exception("Name clock update failed for user %s", row["user_id"])
+        except Exception:
+            logging.exception("Clock worker failed")
+        await asyncio.sleep(10)
 
 async def main():
     worker = asyncio.create_task(name_clock_worker())
