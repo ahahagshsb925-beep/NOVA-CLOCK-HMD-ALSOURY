@@ -136,6 +136,7 @@ def panel_keyboard(user_id: int) -> InlineKeyboardMarkup:
         ],
         [InlineKeyboardButton(text="✨ زخرفة الساعة", callback_data="style:menu", style="primary")],
         [InlineKeyboardButton(text="🔄 تحديث اللوحة", callback_data="panel:refresh", style="primary")],
+        [InlineKeyboardButton(text="👨‍💻 المطوّر", url="https://t.me/L_F_H", style="primary")],
     ])
 
 def style_keyboard():
