@@ -78,6 +78,22 @@ DECORATIONS = {
     "fullwidth": "✦ {time} ✦",
 }
 
+def clean_clock_artifacts(value: str) -> str:
+    """Remove clock values previously appended by older bot runs."""
+    import re
+    text = value or ""
+    digit_map = {}
+    digit_sets = [
+        "𝟎𝟏𝟐𝟑𝟒𝟓𝟔𝟕𝟖𝟗", "𝟘𝟙𝟚𝟛𝟜𝟝𝟞𝟟𝟠𝟡",
+        "𝟬𝟭𝟮𝟯𝟰𝟱𝟲𝟳𝟴𝟵", "𝟶𝟷𝟸𝟹𝟺𝟻𝟼𝟽𝟾𝟿",
+        "⓪①②③④⑤⑥⑦⑧⑨", "０１２３４５６７８９",
+    ]
+    for digits in digit_sets:
+        digit_map.update({char: str(i) for i, char in enumerate(digits)})
+    text = text.translate(str.maketrans(digit_map))
+    text = re.sub(r"[『✦]?\s*(?<!\d)(?:[01]?\d|2[0-3]):[0-5]\d(?!\d)\s*[』✦]?", " ", text)
+    text = re.sub(r"\s+", " ", text).strip(" .|·—-")
+    return text
 def get_user(user_id):
     return db.execute("SELECT * FROM users WHERE user_id=?", (user_id,)).fetchone()
 
@@ -88,9 +104,8 @@ def save_connection(connection: BusinessConnection):
         VALUES(?,?,?,?)
         ON CONFLICT(user_id) DO UPDATE SET
             connection_id=excluded.connection_id,
-            first_name=excluded.first_name,
-            original_last_name=excluded.original_last_name
-    """, (user.id, connection.id, user.first_name or "", user.last_name or ""))
+            first_name=excluded.first_name
+    """, (user.id, connection.id, user.first_name or "", clean_clock_artifacts(user.last_name or "")))
     db.commit()
 
 def set_setting(user_id: int, field: str, value):
@@ -223,7 +238,7 @@ async def clock_off(call: CallbackQuery):
         await bot.set_business_account_name(
             business_connection_id=row["connection_id"],
             first_name=(row["first_name"] or " ")[:64],
-            last_name=(row["original_last_name"] or "")[:64],
+            last_name=clean_clock_artifacts(row["original_last_name"] or "")[:64],
         )
     except Exception:
         logging.exception("Could not restore the original account name")
@@ -296,10 +311,15 @@ async def name_clock_worker():
                     time_value = clock_text(row["timezone"], row["style"])
                     template = DECORATIONS.get(row["style"], "{time}")
                     clock = template.format(time=time_value)
-                    # Preserve the original surname and add the live clock.
-                    last_name = " ".join(
-                        part for part in [row["original_last_name"], clock] if part
-                    )[:64]
+                    # Clean old clock values from saved data, then append exactly one current clock.
+                    original_last_name = clean_clock_artifacts(row["original_last_name"] or "")
+                    if original_last_name != (row["original_last_name"] or ""):
+                        db.execute(
+                            "UPDATE users SET original_last_name=? WHERE user_id=?",
+                            (original_last_name, user_id),
+                        )
+                        db.commit()
+                    last_name = " ".join(part for part in [original_last_name, clock] if part)[:64]
                     await bot.set_business_account_name(
                         business_connection_id=row["connection_id"],
                         first_name=(row["first_name"] or " ")[:64],
