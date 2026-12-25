@@ -2,6 +2,7 @@ import asyncio
 import logging
 import os
 import sqlite3
+import shutil
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
@@ -13,15 +14,24 @@ from aiogram.types import (
 )
 from aiogram.client.default import DefaultBotProperties
 from aiogram.enums import ParseMode
+from aiogram.exceptions import TelegramBadRequest
 
 logging.basicConfig(level=logging.INFO)
 TOKEN = os.getenv("BOT_TOKEN", "").strip()
-DB_PATH = os.getenv("DATABASE_PATH", "nova_clock.db")
+LEGACY_DB_PATH = os.getenv("DATABASE_PATH", "nova_clock.db")
+DB_PATH = os.getenv("PERSISTENT_DB_PATH", "/data/nova_clock.db")
 if not TOKEN:
     raise RuntimeError("يرجى إضافة BOT_TOKEN ضمن متغيرات Railway")
 
 os.makedirs(os.path.dirname(DB_PATH) or ".", exist_ok=True)
-db = sqlite3.connect(DB_PATH, check_same_thread=False)
+# Migrate the previous SQLite file once when the persistent database is first created.
+if not os.path.exists(DB_PATH):
+    legacy_abs = os.path.abspath(LEGACY_DB_PATH)
+    persistent_abs = os.path.abspath(DB_PATH)
+    if legacy_abs != persistent_abs and os.path.isfile(LEGACY_DB_PATH):
+        shutil.copy2(LEGACY_DB_PATH, DB_PATH)
+        logging.info("Migrated existing SQLite database to persistent storage")
+db = sqlite3.connect(DB_PATH, check_same_thread=False, timeout=30)
 db.row_factory = sqlite3.Row
 db.execute("""
 CREATE TABLE IF NOT EXISTS users (
@@ -149,6 +159,14 @@ def style_keyboard():
 bot = Bot(TOKEN, default=DefaultBotProperties(parse_mode=ParseMode.HTML))
 dp = Dispatcher()
 
+async def safe_edit_message(message, text, reply_markup):
+    try:
+        await message.edit_text(text, reply_markup=reply_markup)
+    except TelegramBadRequest as exc:
+        # Telegram returns this when the panel already contains exactly the same content.
+        if "message is not modified" not in str(exc).lower():
+            raise
+
 async def edit_panel(call: CallbackQuery, notice: str = ""):
     row = get_user(call.from_user.id)
     if not row or not row["connection_id"]:
@@ -156,9 +174,10 @@ async def edit_panel(call: CallbackQuery, notice: str = ""):
         return
     await call.answer(notice)
     if call.message:
-        await call.message.edit_text(
+        await safe_edit_message(
+            call.message,
             panel_text(call.from_user.id),
-            reply_markup=panel_keyboard(call.from_user.id),
+            panel_keyboard(call.from_user.id),
         )
 
 @dp.message(CommandStart())
@@ -231,9 +250,10 @@ async def style_menu(call: CallbackQuery):
         return
     await call.answer()
     if call.message:
-        await call.message.edit_text(
+        await safe_edit_message(
+            call.message,
             "✨ <b>اختر زخرفة الساعة</b>",
-            reply_markup=style_keyboard(),
+            style_keyboard(),
         )
 
 @dp.callback_query(F.data.startswith("style:"))
@@ -255,6 +275,7 @@ async def refresh_panel(call: CallbackQuery):
 
 async def name_clock_worker():
     last_values = {}
+    last_attempts = {}
     while True:
         try:
             rows = db.execute(
@@ -265,8 +286,13 @@ async def name_clock_worker():
                     now = datetime.now(ZoneInfo(row["timezone"]))
                     minute = now.strftime("%Y-%m-%d %H:%M")
                     key = (row["user_id"], minute, row["timezone"], row["style"])
-                    if last_values.get(row["user_id"]) == key:
+                    user_id = row["user_id"]
+                    if last_values.get(user_id) == key:
                         continue
+                    # Avoid hammering Telegram when a temporary network/API error occurs.
+                    if asyncio.get_running_loop().time() - last_attempts.get(user_id, 0) < 60:
+                        continue
+                    last_attempts[user_id] = asyncio.get_running_loop().time()
                     time_value = clock_text(row["timezone"], row["style"])
                     template = DECORATIONS.get(row["style"], "{time}")
                     clock = template.format(time=time_value)
@@ -280,8 +306,8 @@ async def name_clock_worker():
                         last_name=last_name,
                     )
                     last_values[row["user_id"]] = key
-                except Exception:
-                    logging.exception("Name clock update failed for user %s", row["user_id"])
+                except Exception as exc:
+                    logging.warning("Name clock update deferred for user %s: %s", row["user_id"], exc)
         except Exception:
             logging.exception("Clock worker failed")
         await asyncio.sleep(10)
